@@ -1,243 +1,2 @@
-# checkers 4k engine (dev version, packed later)
-import json, os, sys, urllib.request
-
-ENV = os.environ.get("MAKEFUN_ENV_URL")
-FN = "abcdefgh"
-NODE_BUDGET = 9000
-
-# square tables: index 0..31 = a1 c1 e1 g1 b2 ... (rank-major from black side)
-SQ = {}
-IDX = {}
-for r in range(1, 9):
-    files = (0, 2, 4, 6) if r % 2 else (1, 3, 5, 7)
-    for k, f in enumerate(files):
-        i = (r - 1) * 4 + k
-        SQ[(r, f)] = i
-        IDX[i] = (r, f)
-N = [dict() for _ in range(32)]      # N[i][(dr,df)] = neighbor index
-J = [dict() for _ in range(32)]      # J[i][j] = beyond square for jump over neighbor j of i
-for i in range(32):
-    r, f = IDX[i]
-    for dr in (-1, 1):
-        for df in (-1, 1):
-            p = (r + dr, f + df)
-            if p in SQ:
-                N[i][(dr, df)] = SQ[p]
-                j = SQ[p]
-                q = (r + 2 * dr, f + 2 * df)
-                J[i][j] = SQ[q] if q in SQ else -1
-# directions a man may move: black +1 rank, white -1
-MD = {0: ((1, -1), (1, 1)), 1: ((-1, -1), (-1, 1))}
-MID = {}
-for i in range(32):
-    for j, q in J[i].items():
-        if q >= 0:
-            MID[(i, q)] = j
-NAME = {}
-for (r, f), i in SQ.items():
-    NAME[i] = FN[f] + str(r)
-
-def nm(seq):
-    return "".join(NAME[x] for x in seq)
-
-def gen(board, side):
-    """legal moves as tuples of square indices; board: list of 32 chars."""
-    fwd = MD[side]
-    caps = []
-    for i, p in enumerate(board):
-        if p in (".", ) or (side == 0) != (p in "bB"):
-            continue
-        king = p in "BW"
-        dirs = ((1, -1), (1, 1), (-1, -1), (-1, 1)) if king else fwd
-        for d in dirs:
-            j = N[i].get(d)
-            if j is None:
-                continue
-            q = J[i][j]
-            enemy = "wW" if side == 0 else "bB"
-            if q >= 0 and board[j] in enemy and board[q] == ".":
-                b2 = board[:]
-                b2[i] = "."
-                b2[j] = "."
-                end = q
-                crowns = False
-                # man landing on far rank ends move crowned
-                if p in "bw" and (side == 0 and IDX[q][0] == 8 or side == 1 and IDX[q][0] == 1):
-                    crowns = True
-                    b2[q] = "B" if side == 0 else "W"
-                else:
-                    b2[q] = p
-                seq = [i, q]
-                if crowns:
-                    caps.append(tuple(seq))
-                else:
-                    more = jchain(b2, q, p, side, seq, caps)
-                    if not more:
-                        caps.append(tuple(seq))
-    if caps:
-        return caps
-    mv = []
-    for i, p in enumerate(board):
-        if p == "." or (side == 0) != (p in "bB"):
-            continue
-        king = p in "BW"
-        dirs = ((1, -1), (1, 1), (-1, -1), (-1, 1)) if king else fwd
-        for d in dirs:
-            j = N[i].get(d)
-            if j is not None and board[j] == ".":
-                mv.append((i, j))
-    return mv
-
-def jchain(b, p, piece, side, seq, caps):
-    found = False
-    king = piece in "BW"
-    dirs = ((1, -1), (1, 1), (-1, -1), (-1, 1)) if king else MD[side]
-    for d in dirs:
-        j = N[p].get(d)
-        if j is None:
-            continue
-        q = J[p][j]
-        enemy = "bB" if side == 1 else "wW"
-        if q >= 0 and b[j] in enemy and b[q] == ".":
-            found = True
-            b2 = b[:]
-            b2[p] = "."
-            b2[j] = "."
-            s2 = seq + [q]
-            if piece in "bw" and (side == 0 and IDX[q][0] == 8 or side == 1 and IDX[q][0] == 1):
-                b2[q] = "B" if side == 0 else "W"
-                caps.append(tuple(s2))
-            else:
-                b2[q] = piece
-                if not jchain(b2, q, piece, side, s2, caps):
-                    caps.append(tuple(s2))
-    return found
-
-def play(board, side, mv):
-    b = board[:]
-    p = b[mv[0]]
-    b[mv[0]] = "."
-    for a, z in zip(mv, mv[1:]):
-        if (a, z) in MID:
-            b[MID[(a, z)]] = "."
-    end = mv[-1]
-    if p in "bw" and (side == 0 and IDX[end][0] == 8 or side == 1 and IDX[end][0] == 1):
-        b[end] = "B" if side == 0 else "W"
-    else:
-        b[end] = p
-    return b
-
-def pos_key(board, side):
-    v = 0
-    for i, c in enumerate(board):
-        v |= ".bBwW".index(c) << (2 * i)
-    return v * 2 + side
-
-def evaluate(board, side):
-    s = 0
-    for i, c in enumerate(board):
-        if c == ".":
-            continue
-        r, f = IDX[i]
-        adv = r if c in "bB" else 9 - r
-        if c == "b":
-            s += 100 + adv * 2
-        elif c == "B":
-            s += 155 + (3 - abs(3.5 - f)) * 2 if False else 155 + 6 - abs(4 - f) * 2
-        elif c == "w":
-            s -= 100 + (9 - adv) * 2
-        else:
-            s -= 155 + 6 - abs(4 - f) * 2
-    return s if side == 0 else -s
-
-NODES = [0]
-TT = {}
-
-def search(board, side, depth, alpha, beta, ncap):
-    NODES[0] += 1
-    key = pos_key(board, side)
-    e = TT.get(key)
-    ttmove = None
-    if e is not None:
-        if e[0] >= depth:
-            return e[1]
-        ttmove = e[2]
-    mv = gen(board, side)
-    if not mv:
-        return -100000 + 1
-    best = -99999
-    bm = mv[0]
-    if ttmove is not None:
-        mv.sort(key=lambda m: m != ttmove)
-    else:
-        mv.sort(key=lambda m: len(m))
-    for m in mv:
-        b2 = play(board, side, m)
-        if depth <= 1 and len(m) == 2 and NODES[0] < ncap:
-            v = -evaluate(b2, 1 - side)
-        else:
-            v = -search(b2, 1 - side, depth - 1, -beta, -alpha, ncap)
-        if v > best:
-            best = v
-            bm = m
-        if v > alpha:
-            alpha = v
-        if alpha >= beta:
-            break
-        if NODES[0] >= ncap:
-            break
-    TT[key] = (depth, best, bm)
-    return best
-
-def pick(board, side, legal, budget):
-    """choose among env's legal move strings."""
-    TT.clear()
-    NODES[0] = 0
-    byn = {nm(m): m for m in gen(board, side)}
-    best_name = legal[0]
-    best_v = -99999
-    for depth in range(1, 40):
-        NODES[0] = 0
-        cur = None
-        curv = -99999
-        mv = sorted(byn.values(), key=lambda m: len(m)) if best_name is None else [byn[best_name]] + sorted(byn.values(), key=lambda m: len(m))
-        alpha = -99999
-        for m in mv:
-            b2 = play(board, side, m)
-            v = -search(b2, 1 - side, depth - 1, -99999, -alpha, budget)
-            if v > curv:
-                curv, cur = v, m
-            alpha = max(alpha, v)
-            if NODES[0] >= budget:
-                break
-        if cur is not None and (NODES[0] < budget or curv > best_v):
-            best_name, best_v = nm(cur), curv
-        if NODES[0] >= budget:
-            break
-    return best_name
-
-def main():
-    if not ENV:
-        sys.exit("MAKEFUN_ENV_URL is not set")
-    def post(path, body):
-        req = urllib.request.Request(ENV + path, data=json.dumps(body).encode(),
-                                     headers={"content-type": "application/json"})
-        with urllib.request.urlopen(req) as res:
-            return json.load(res)
-
-    while True:
-        g = post("/game", {})
-        if g.get("status") == "done":
-            break
-        while g.get("status") == "your_move":
-            fld = g["position"].split()
-            board = list(fld[0])
-            side = 0 if fld[1] == "b" else 1
-            mv = pick(board, side, g["legal_moves"], NODE_BUDGET)
-            g = post("/move", {"game": g["game"], "move": mv})
-            if g.get("status") == "over":
-                break
-        if g.get("status") == "done" or g.get("next_game") is None:
-            break
-
-main()
+#coding:l1
+import lzma;exec(lzma.decompress('\0 \0\0â\0\0\0\0\0\0\x004œ%Å¯^´Ìû•2h1$£41f*Ìx‹´\\vôS&4À-Ö_®®¿ÁÏÕ’ğ’Œè¢B®ö±Œ”&"ÍZÉaäİ Ç5ö!X+‚p7ØåE^ˆ*Ú•ï`œè‹nu†ø:G/V»Å¿æo=©şÎ¼’úH]ÚÌY)Dà™)£A“!!«}ï.ŞL7ÎBéºæ{ÚC/á™ÄâèYàŠÑƒ…ğ¹[Ü‚Btg2P§ÀUb6¤šÀŞ¿‡ì¬_ñ×†á¥ˆ8CóåÕ)F?tá©TtlÔÅÍ˜<¡ÖÛ‡ûrÃ<ÊéóíÚõGoc7±JQ\r —4(5R™Nµ¼èaP®:hÁs*Oƒõmï·Ùéà­¢ú<P²_o…âuÔgÏ!B:3äz´Vâü9 ¸I¾J¤¸uzdQ\\î«@Û9³­pàô&8ÕEÂ­èú X ÷pÌ%Q1+õØkˆ\'ã~£rók±Qùì‘%ˆiêBäY2\rvÌ±ƒõ.İâ[‰ß…¹|²®$ª´_CûàÃÌ=â„êä`n3ëÅ˜Öxl“dú¸Á“<’ì³i	Ò®ğ÷Êà8›ªB"‹Z‹{ã”É;\n¬‹­zq‡Ú2ó¥ô¸| E‡-W\0€Îáßj~·œ¾ä. ;~ÆBCÃ§ĞÖÔÔs	-í—s65Fd0¯U²Xøö˜æF£³,T]Äè¯Ë[ÙT"Y!¸#(xîÓ>RfŞ¬jBïàc—çj5t¾õ\nÿüê—HÍ	¨ÈG·i<Å+Œ`Èf”,³P#TYÒ¥¡"à&DñoÎp_Ò>.üh²2cqI™|nÅAñkC×¤NÁJ×K±4„WŞHi/÷\'o÷P}-fH0!3NS|ƒŞdÉ·BM3a>S$\rM½Vddºµ‡Hˆv÷&³©‡9û@­ŸâïWŠ\r^qšV«Ú¬†êÈzÅ_İFH¥ÆÀfN`¼w%¼ƒâ×WĞùL-85U JÍåÈ	åúT.‰œ‡÷e/Üì¸b»-éàQYŸÇØIïêº:-#ô•0”êIVËóŸ}{dJKß[š›ßã:ç4Äô.2“zç	Æ§Ğ\rŞø³7HÆîßª[)Ô5¢^Á˜f<`®%Ş!êdGÿÉIâu?ä¹*ErŠ½Àá\0÷Ù²Şı\nz@…ûìaäG8)”áÀ^{]\nzW>‡÷5]~ù{¸m¬lcùQÒz‚I©ŠJ\\cŠªæƒ”ÌàŞÜÂºšè;ç„£\\o{¥ğ¸§œ9;¤J`§î¡éT>57Š—.Å¶¢ºƒñÅS£?2JY¸_ªÀœ<g3ÚhÍÚĞ¿´?­šîßG/ÒŒqƒQ:6ğAƒ#u!¨Ô„¯.tÀ©íÒQ¼y²ÙˆŠƒö6­gt?¡>ÌH¥J¶Æw½££g“ü•ûARzdvUZ3±t´ªgáƒŒIˆúÓ#¤áñòFâæT!¦ª#Ñ® µ*I*Í1ì©›ÃŒ×ÕfY¢c›ÅFØD÷¦ÒbÍ}£ É]uüÖ?µ³V]„İÅÓ:¿•é	ô¦÷ÏëğûöDŞ\'\n–õ¨pÒşqğöï;W}üó‚ÅJfË©SD¸$™8Ôn/	+§+28Áı…	´LW¥·ã?^¿¥„c\\_‰oT6²&?¾\0\\|ğ¥*#\x008fâ´ÀH^Ï&´é;”¡Ï~”â©Hàó@vßÉìL¤>9vÕ$;¶Û ¨Qs‚Ò‰Çi+ca`]ZÎ´ÙÔšl¾.QÊ‚BĞëÎ&u¥ÓFuoÃøÍğñ‡p£“ã‡[Û¤mN"Ì÷€^»¬ÖFXD‘ÁH±Ë=ÃŒ@½ü‹Ñ"[l—³|"&UÌÒKZR«Š˜Á©e¤i#	ãó0_¯`“MÓUòLšßhå\n>3ô²Œìy„.X¨+–„ŠÈ ŒÍMT¡	svÖ=÷.	maäNáUÇC\reM‰³4ªkS­¸±ºâH’0`aiéJ~ô\0vÖS[¬gØ®~…ügí\n®6®ymıÈÏ’gÃTn æ¡³œÔ7\0ï—AÊˆƒCÜÒæ0\\B“˜¬¦&óÒtäü¶Ş‡\'ş³”¸£¯ØŞz¨CNËÂc0ToÇLS}LæÒ(v­Rà`,vØH=<,ˆ¨=á$³wİlwuâ"ò=YKıÏ*jáÅD5¾, /UB¿_ÚXàİ~®›Ÿ§²÷DÈİ/PÔ†s&WÁ?Y„¨ÇÍ5³Ë·Ø!åî—P„Û»¹9ë¢;º|c°Ü^è!\0õïL4,M¶@›¶ûê)cüû{éMH+S—Uá77ÚâÜ©Ê7:ó}£ÉÇ«ıü·û„\0Í:m‘ğ»ü¶‚ä<q’i˜-¢ 0×ëµà¡AÂÉÏ	¦Œ:-=t†ñªìˆjiÕÎb¹yÌ}üúK¥Ó„é…=ıkÛö\'wÔåT–{{TQ-Â¦ı„+eO½Å2µq hß ğtô¥!9Oßs¨§+@QÏº	Êz‹Í ëº2ê½À¦{‘¿“÷ZCg!¥Ã‰@³:KRË‘‰:¼›í˜X„]âXpR$Ö“á©…íìƒsË“Šz.`À5guª)ˆt\n ]4Û4!ä|Ef¯‚4–MyÇ*k\n®>bÿU¨ÑÛ…²æFkùç¾öïädøK}ææ©›”ÿ?9BO•>ûöxñ„”ÄÅqSŠ.¬åÜ˜9äÇ‡ÌÎœàs/3ä²¦°»qÎ”*2;°\rmöÆÓÏ¡‡Ô‘\rI1ªmµ—Ÿ2¼+*iªğ2­¾¨Q;~ğ·}<dİq\\9,ŞMÖ!Dºç’óDr*ÃŠ©îCE®+np·İåÍÚVU¨Q¼~¸@æ„;­ºßTå]0¥ w\\‘áóòñb6±åË¹Õ^•PÓ¤7˜¿ÀRº«dwMY=ÅbºÅ¹á8¬ü}à\rğŞ’¾a÷\'&£İ;%å/ë)jMhX8ëèö—ÀyKÚÖGÛ«Ü¶Á\'Óğ§®}bàğ¶œ a ×’˜†3êÇEå\'åöë<l£şcXóüEo±Vìé.êÑò²3—§ ½¸ØÃØ¶­Näˆm¸'.encode('l1')))
