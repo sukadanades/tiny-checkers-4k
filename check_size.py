@@ -1,7 +1,7 @@
 import os
 
 def check_size():
-    with open('tiny-checkers-01-run-20261201', 'rb') as f:
+    with open('main.py', 'rb') as f:
         content = f.read()
         size = len(content)
         if size > 4096:
