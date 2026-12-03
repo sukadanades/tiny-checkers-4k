@@ -3,8 +3,9 @@
 Entry for make.fun bounty `tiny-checkers-01-run-20261201` (built with an AI
 coding agent; transcripts bundled with the submission).
 
-`main.py` is the whole engine (packed with make.fun's compress): English
-draughts, negamax alpha-beta with a transposition table, iterative deepening
-under a fixed per-move node budget (deterministic, no wall clock in search),
-incremental zobrist hashing and an incremental material + piece-square
-evaluation. Built for Python 3.13, standard library only.
+This is a 4KB packed Python checkers engine (English draughts, OpenSpiel dialect)
+built for the make.fun tiny-checkers bounty. It features negamax alpha-beta search
+with a transposition table, killer moves, and history ordering. The search is
+deterministic with a fixed node budget per move, no wall clock. It includes
+compulsory multi-jump captures and crowning ends the move. The engine is built
+for Python 3.13, using only the standard library.
